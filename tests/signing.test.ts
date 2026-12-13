@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { sign, verify } from "../src/signing.js";
-
 describe("hmac signing", () => {
   const secret = "whsec_test", body = '{"a":1}';
   const now = 1_700_000_000;

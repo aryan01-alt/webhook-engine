@@ -1,7 +1,6 @@
 import dns from "node:dns/promises";
 import net from "node:net";
 import { config } from "./config.js";
-
 const blocked = new net.BlockList();
 for (const [addr, bits] of [
   ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
@@ -9,10 +8,8 @@ for (const [addr, bits] of [
 ] as const) blocked.addSubnet(addr, bits, "ipv4");
 for (const [addr, bits] of [["::1", 128], ["fc00::", 7], ["fe80::", 10]] as const)
   blocked.addSubnet(addr, bits, "ipv6");
-
 function isBlockedIp(ip: string): boolean {
   let addr = ip.toLowerCase();
-  // IPv4-mapped IPv6, either dotted (::ffff:1.2.3.4) or hex (::ffff:7f00:1, as URL() normalizes it)
   const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(addr);
   if (hex) {
     const hi = parseInt(hex[1]!, 16), lo = parseInt(hex[2]!, 16);
@@ -20,12 +17,6 @@ function isBlockedIp(ip: string): boolean {
   } else if (addr.startsWith("::ffff:")) addr = addr.slice(7);
   return blocked.check(addr, net.isIP(addr) === 6 ? "ipv6" : "ipv4");
 }
-
-/**
- * Rejects URLs that resolve to private/internal addresses.
- * NOTE: resolving here and again at connect time leaves a DNS-rebinding window;
- * for full protection, pin the resolved IP in the HTTP client's `connect.lookup`.
- */
 export async function assertSafeUrl(raw: string): Promise<void> {
   let u: URL;
   try { u = new URL(raw); } catch { throw new Error("invalid URL"); }

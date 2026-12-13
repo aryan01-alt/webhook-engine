@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { computeBackoff, isRetryableStatus, parseRetryAfter } from "../src/backoff.js";
-
 describe("backoff", () => {
   it("grows exponentially (no jitter at rand=1)", () => {
     expect([1, 2, 3, 4].map((n) => computeBackoff(n, 5000, 1e9, () => 1))).toEqual([5000, 10000, 20000, 40000]);

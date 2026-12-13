@@ -1,13 +1,10 @@
-// Demo receiver. FAIL_RATE (0-1), LATENCY_MS, WEBHOOK_SECRET (optional: verify signatures).
 import http from "node:http";
 import { verify } from "./signing.js";
-
 const failRate = Number(process.env.FAIL_RATE ?? 0.3);
 const latency = Number(process.env.LATENCY_MS ?? 50);
 const secret = process.env.WEBHOOK_SECRET;
-const seen = new Set<string>();                    // receiver-side dedupe on X-Webhook-Id
+const seen = new Set<string>();                    
 let ok = 0, failed = 0, dupes = 0;
-
 http.createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (c) => chunks.push(c));

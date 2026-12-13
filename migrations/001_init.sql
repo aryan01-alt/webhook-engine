@@ -11,10 +11,10 @@ CREATE TABLE endpoints (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id UUID NOT NULL REFERENCES tenants(id),
   url TEXT NOT NULL,
-  secret_enc TEXT NOT NULL,                 -- AES-256-GCM encrypted signing secret
-  event_types TEXT[] NOT NULL,              -- '*' subscribes to everything
+  secret_enc TEXT NOT NULL,                 
+  event_types TEXT[] NOT NULL,              
   is_active BOOLEAN NOT NULL DEFAULT true,
-  consecutive_failures INT NOT NULL DEFAULT 0,  -- circuit breaker counter
+  consecutive_failures INT NOT NULL DEFAULT 0,  
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX endpoints_tenant_idx ON endpoints (tenant_id) WHERE is_active;

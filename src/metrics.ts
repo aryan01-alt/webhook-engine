@@ -1,9 +1,7 @@
 import client from "prom-client";
 import { deliveryQueue, dlq } from "./queue.js";
-
 export const registry = new client.Registry();
 client.collectDefaultMetrics({ register: registry });
-
 export const eventsIngested = new client.Counter({
   name: "events_ingested_total", help: "Events accepted", labelNames: ["duplicate"], registers: [registry],
 });

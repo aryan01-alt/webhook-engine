@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { assertSafeUrl } from "../src/ssrf.js";
-
 describe("ssrf guard", () => {
   for (const u of ["https://127.0.0.1/x", "https://10.1.2.3/x", "https://169.254.169.254/latest/meta-data",
     "https://192.168.0.5/", "https://[::1]/", "https://[::ffff:127.0.0.1]/"])
