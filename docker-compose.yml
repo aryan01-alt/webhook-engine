@@ -46,7 +46,7 @@ services:
   mock-receiver:
     <<: *app
     command: ["node", "dist/mock-receiver.js"]
-    environment: { FAIL_RATE: "0", LATENCY_MS: "500" }
+    environment: { FAIL_RATE: "0", LATENCY_MS: "50" }
     ports: ["4000:4000"]
 
   # Observability (optional): docker compose --profile obs up
