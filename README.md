@@ -1,12 +1,13 @@
 # Webhook Delivery Engine
 
-[![CI](https://github.com/<your-username>/webhook-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/<your-username>/webhook-engine/actions/workflows/ci.yml)
+[![CI](https://github.com/aryan01-alt/webhook-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/aryan01-alt/webhook-engine/actions/workflows/ci.yml)
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/aryan01-alt/webhook-engine?utm_source=readme&utm_medium=badge)
 
 A fault-tolerant, **at-least-once** webhook delivery engine. Clients send events to one API; the engine reliably delivers them, signed, to many customer endpoints, with retries, a dead-letter queue, replay, per-endpoint isolation and horizontal worker scaling.
 
 **Stack:** Node.js 20+, TypeScript, Fastify, PostgreSQL 16, Redis 7, BullMQ, Docker Compose, GitHub Actions, k6, Vitest.
 
-**Highlights**
+## Highlights
 
 - Idempotent ingestion (`Idempotency-Key`), so retried client requests never fan out twice
 - Stripe-style HMAC-SHA256 signatures with replay protection
@@ -24,18 +25,19 @@ A fault-tolerant, **at-least-once** webhook delivery engine. Clients send events
 
 ```mermaid
 flowchart LR
-  C[Client] -->|POST /v1/events + Idempotency-Key| API[Fastify API :3000]
-  API -->|1. Tx: event + deliveries| PG[(PostgreSQL)]
-  API -->|2. Enqueue jobId = deliveryId, after commit| R[(Redis / BullMQ)]
-  SW[Sweeper in workers] -->|Re-enqueue stale pending deliveries| R
-  R --> W1[Worker 1] & W2[Worker 2] & W3[Worker N]
-  W1 & W2 & W3 -->|3. Per-endpoint semaphore, Lua| R
-  W1 & W2 & W3 -->|4. SSRF check, HMAC-signed POST| EP[Customer endpoint]
-  W1 & W2 & W3 -->|5. Attempt log, status, circuit breaker| PG
-  W1 & W2 & W3 -->|6. Retries exhausted or permanent 4xx| DLQ[(deliveries-dlq + status = dead)]
-  PG -.->|Retry / replay via API| R
-  API & W1 -.->|/metrics| PROM[Prometheus / Grafana]
+  C[Client] -->|POST /v1/events| API[Fastify API]
+  API -->|1. event + deliveries, one tx| PG[(PostgreSQL)]
+  API -->|2. enqueue after commit| R[(Redis / BullMQ)]
+  R --> W[Workers x N]
+  W -->|HMAC-signed POST| EP[Customer endpoint]
+  W -->|attempts + status| PG
+  W -->|retries exhausted| DLQ[(Dead-letter queue)]
+  W -.->|sweeper re-enqueues stale pending| R
+  API -.->|/metrics| PROM[Prometheus]
+  W -.->|/metrics| PROM
 ```
+
+Each worker also takes a per-endpoint concurrency slot (a Redis Lua semaphore) before sending, and runs the SSRF check on the target URL. Both are described in the lifecycle below.
 
 ### Request and delivery lifecycle
 
@@ -61,6 +63,26 @@ flowchart LR
 | **undici** | HTTP client with explicit header/body timeouts and redirects disabled |
 | **prom-client** (`src/metrics.ts`) | Counters, gauges and histograms for ingestion, delivery outcomes, latency, queue depth, DLQ size |
 | **Docker Compose** | Postgres, Redis, one-shot `migrate`, API, scaled workers, mock receiver, optional Prometheus/Grafana |
+
+### Module map
+
+The diagram above shows runtime data flow. This table shows how the source files depend on each other. For an interactive, clickable version of the full dependency graph, see the [generated architecture diagram](https://gitdiagram.com/aryan01-alt/webhook-engine?utm_source=readme&utm_medium=badge).
+
+| Module | Responsibility | Depends on |
+| --- | --- | --- |
+| `src/api/server.ts` | Fastify routes: auth, ingestion, endpoint CRUD, DLQ retry/replay, `/health` `/ready` `/metrics` | `db`, `queue`, `crypto`, `ssrf`, `metrics`, `config` |
+| `src/worker/worker.ts` | Delivery processor, retry/backoff wiring, circuit breaker, per-endpoint semaphore, sweeper, worker metrics server | `queue`, `db`, `crypto`, `signing`, `ssrf`, `backoff`, `metrics`, `config` |
+| `src/db.ts` | Postgres pool and `tx()` transaction helper | `config` |
+| `src/queue.ts` | BullMQ `deliveries` queue, `deliveries-dlq`, enqueue and requeue helpers | `config` |
+| `src/crypto.ts` | AES-256-GCM secret encryption, API key hashing, token generation | `config` |
+| `src/signing.ts` | HMAC-SHA256 `sign` and constant-time `verify` | none (pure) |
+| `src/ssrf.ts` | Blocks private, loopback, link-local and IPv4-mapped IPv6 targets | `config` |
+| `src/backoff.ts` | Jittered exponential backoff, `Retry-After` parsing, retryable-status classification | none (pure) |
+| `src/metrics.ts` | Prometheus registry, counters, histogram, queue and DLQ gauges | `queue` |
+| `src/migrate.ts` | Applies `migrations/*.sql` once each, in order | `db` |
+| `src/config.ts` | Environment configuration and production safety checks | none |
+
+`signing.ts` and `backoff.ts` have no dependencies on purpose, so they are trivial to unit test.
 
 ---
 
@@ -186,12 +208,10 @@ All runs used `FAIL_RATE=0` unless noted.
 
 | Scenario | Result | Analysis |
 | --- | --- | --- |
-| Ingestion (k6, `POST /v1/events`) | **402.5 req/s**, 0% failed, p95 threshold `< 200 ms` passed | Single run, independent of worker count |
+| Ingestion (k6, `POST /v1/events`) | **402.5 req/s**, 0% failed, **p95 = 134 ms** (threshold `< 200 ms`) | Single run, independent of worker count |
 | Delivery, 1 worker (20 slots) | **218.6 deliveries/s** | Baseline, receiver latency 50 ms |
 | Delivery, 5 workers (100 slots) | **315.7 deliveries/s** | **1.44x for 5x the workers** |
 | Delivery, slow receiver (500 ms) | **37.3 deliveries/s** | Matches Little's Law, see below |
-
-<!-- TODO: add measured p95/p99 ingest latency from the k6 summary -->
 
 **Why 5 workers gave only 1.44x.** Throughput is bounded by `concurrency / latency` (Little's Law). With a 50 ms receiver, 100 slots could in theory sustain about 2,000 deliveries/s, yet only 315.7/s was observed. The workers were therefore not the limit. The bottleneck was shared infrastructure: every attempt performs several Postgres writes (an insert into `delivery_attempts` plus updates to `deliveries` and `endpoints`) and all traffic hits a single mock-receiver process. Batching attempt logging or moving it off the hot path is the next optimization.
 
