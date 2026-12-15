@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { config } from "../src/config.js";
 import { assertSafeUrl } from "../src/ssrf.js";
+
+// These tests assert the guard is ON, regardless of the developer's shell (e.g. ALLOW_PRIVATE_TARGETS=true).
+beforeAll(() => { config.allowPrivateTargets = false; });
+
 describe("ssrf guard", () => {
   for (const u of ["https://127.0.0.1/x", "https://10.1.2.3/x", "https://169.254.169.254/latest/meta-data",
     "https://192.168.0.5/", "https://[::1]/", "https://[::ffff:127.0.0.1]/"])

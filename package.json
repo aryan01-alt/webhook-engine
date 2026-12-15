@@ -13,11 +13,15 @@
     "lint": "tsc --noEmit",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",
-    "test": "vitest run"
+    "test": "npm run test:unit",
+    "test:unit": "vitest run --exclude \"**/integration.test.ts\" --exclude \"**/node_modules/**\"",
+    "test:integration": "npm run build && vitest run tests/integration.test.ts",
+    "test:all": "npm run test:unit && npm run test:integration"
   },
   "dependencies": {
     "bullmq": "^5.34.0",
     "fastify": "^5.2.0",
+    "@fastify/rate-limit": "^10.2.1",
     "ioredis": "^5.4.1",
     "pg": "^8.13.1",
     "pino": "^9.5.0",

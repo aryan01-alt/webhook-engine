@@ -1,6 +1,16 @@
-global: { scrape_interval: 5s }
+global:
+  scrape_interval: 5s
+
 scrape_configs:
   - job_name: api
-    static_configs: [{ targets: ["api:3000"] }]
-  - job_name: worker   # workers are replicas; use dns_sd to discover each one
-    dns_sd_configs: [{ names: ["worker"], type: A, port: 9100 }]
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:3000"]
+
+  # Workers are replicas on the Compose network; discover every one via DNS.
+  - job_name: worker
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9100

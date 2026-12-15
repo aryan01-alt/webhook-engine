@@ -50,13 +50,17 @@ async function recordEndpointOutcome(endpointId: string, ok: boolean) {
 async function processDelivery(job: Job<{ deliveryId: string }>, token?: string) {
   const { rows } = await pool.query(
     `SELECT d.id, d.status, d.endpoint_id, e.id AS event_id, e.type, e.payload, e.created_at,
-            ep.url, ep.secret_enc
+            ep.url, ep.secret_enc, ep.is_active
      FROM deliveries d JOIN events e ON e.id=d.event_id JOIN endpoints ep ON ep.id=d.endpoint_id
      WHERE d.id=$1`, [job.data.deliveryId]);
   const d = rows[0];
   if (!d) throw new UnrecoverableError("delivery not found");
   if (d.status === "delivered") return;        // idempotent on stalled-job redelivery
   if (d.status === "dead") return;
+  if (!d.is_active) {
+    deliveriesTotal.inc({ outcome: "skipped_disabled" });
+    throw new UnrecoverableError("endpoint disabled");
+  }
   const slotKey = `ep:inflight:${d.endpoint_id}`;
   const slotTtlMs = config.requestTimeoutMs * 2 + 5000;
   const acquired = await connection.eval(ACQUIRE_SLOT_LUA, 1, slotKey, config.maxEndpointConcurrency, slotTtlMs);
@@ -160,10 +164,12 @@ const metricsServer = http.createServer(async (req, res) => {
 async function shutdown() {
   log.info("shutting down: waiting for in-flight jobs");
   clearInterval(sweeper);
-  await worker.close();                
+  await worker.close();
   metricsServer.close();
-  await deliveryQueue.close(); await dlq.close();
-  await pool.end(); connection.disconnect();
+  await deliveryQueue.close();
+  await dlq.close();
+  await pool.end();
+  connection.disconnect();
   process.exit(0);
 }
 process.on("SIGTERM", shutdown);

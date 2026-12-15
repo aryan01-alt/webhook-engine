@@ -14,8 +14,14 @@ export const config = {
   allowPrivateTargets: env.ALLOW_PRIVATE_TARGETS === "true",
   breakerThreshold: Number(env.BREAKER_THRESHOLD ?? 50),
   sweepIntervalMs: Number(env.SWEEP_INTERVAL_MS ?? 30_000),
+  rateLimitPerSec: Number(env.RATE_LIMIT_PER_SEC ?? 1000),
   maxPayloadBytes: 256 * 1024,
 };
+if (!/^[0-9a-fA-F]{64}$/.test(config.encKey)) {
+  throw new Error(
+    "SECRET_ENC_KEY must be exactly 64 hex characters (32 bytes). Generate one with: openssl rand -hex 32"
+  );
+}
 if (env.NODE_ENV === "production") {
   if (!env.SECRET_ENC_KEY) throw new Error("SECRET_ENC_KEY is required in production");
   if (config.allowPrivateTargets) throw new Error("ALLOW_PRIVATE_TARGETS must be false in production");

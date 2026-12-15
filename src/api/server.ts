@@ -1,4 +1,6 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
+import rateLimit from "@fastify/rate-limit";
+import { Redis } from "ioredis";
 import { z, ZodError } from "zod";
 import { config } from "../config.js";
 import { pool, tx } from "../db.js";
@@ -11,6 +13,8 @@ declare module "fastify" {
 }
 const app = Fastify({ logger: true, bodyLimit: config.maxPayloadBytes });
 app.decorateRequest("tenantId", "");
+const rlRedis = new Redis(config.redisUrl, { connectTimeout: 500, maxRetriesPerRequest: 1 });
+rlRedis.on("error", () => {});
 app.setErrorHandler((err: any, _req, reply) => {
   if (err instanceof ZodError) return reply.code(400).send({ error: "validation_error", issues: err.issues });
   if (err.statusCode && err.statusCode < 500) return reply.code(err.statusCode).send({ error: err.message });
@@ -35,6 +39,15 @@ async function auth(req: FastifyRequest, reply: FastifyReply) {
   req.tenantId = row.id;
 }
 app.register(async (v1) => {
+  await v1.register(rateLimit, {
+    global: true,
+    max: config.rateLimitPerSec,
+    timeWindow: 1000,
+    redis: rlRedis,
+    nameSpace: "rl:ingress:",
+    skipOnError: true,
+    keyGenerator: (req) => (req.headers.authorization ? sha256(req.headers.authorization) : req.ip),
+  });
   v1.addHook("preHandler", auth);
   const EndpointBody = z.object({
     url: z.string().url().max(2048),
@@ -145,7 +158,13 @@ app.register(async (v1) => {
     return reply.code(202).send({ requeued: r.rowCount });
   });
 }, { prefix: "/v1" });
-const shutdown = async () => { await app.close(); await pool.end(); connection.disconnect(); process.exit(0); };
+const shutdown = async () => {
+  await app.close();
+  await pool.end();
+  rlRedis.disconnect();
+  connection.disconnect();
+  process.exit(0);
+};
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 await app.listen({ port: config.port, host: "0.0.0.0" });
