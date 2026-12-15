@@ -121,7 +121,6 @@ Develop on the host with only Postgres and Redis in Docker:
 
 ```bash
 docker compose up -d postgres redis
-cp .env.example .env            # set DATABASE_URL / REDIS_URL
 npm ci && npm run typecheck && npm run migrate && npm run seed
 npm run dev:api                 # terminal 1
 npm run dev:worker              # terminal 2
@@ -144,6 +143,7 @@ npm run dev:mock                # terminal 3
 | `REQUEST_TIMEOUT_MS` | `10000` | Header and body timeout for outbound requests |
 | `BREAKER_THRESHOLD` | `50` | Consecutive failed attempts before an endpoint is auto-disabled |
 | `SWEEP_INTERVAL_MS` | `30000` | How often the sweeper re-enqueues stale pending deliveries |
+| `RATE_LIMIT_PER_SEC` | `1000` | Per-API-key ingress rate limit on `/v1` in requests/second (fails open if Redis is unavailable) |
 | `ALLOW_PRIVATE_TARGETS` | `false` | **Development only.** Disables the SSRF guard so workers can reach `mock-receiver` |
 
 ### Production checklist
@@ -151,7 +151,7 @@ npm run dev:mock                # terminal 3
 - Set a real `SECRET_ENC_KEY` and keep it out of version control.
 - Keep `ALLOW_PRIVATE_TARGETS=false` (the app refuses to start in production otherwise).
 - Run Postgres and Redis with persistence and backups; Redis loss is recoverable via the sweeper, Postgres loss is not.
-- Put the API behind TLS and add per-tenant rate limiting (not included yet).
+- Put the API behind TLS and note that per-API-key ingress rate limiting (RATE_LIMIT_PER_SEC) is enabled on /v1 and to tune the threshold for your traffic.
 
 ---
 
@@ -225,8 +225,6 @@ All runs used `FAIL_RATE=0` unless noted.
 | --- | --- | --- | --- |
 | Limiter on, mixed load | **64.6 deliveries/s** | 41.3 deliveries/s | 0 / 0 |
 
-<!-- TODO: add the limiter-OFF baseline row for a before/after comparison -->
-
 Known limitation: all jobs share one BullMQ queue, so a large backlog for one endpoint can still make workers pop and re-delay jobs. Per-endpoint or per-tenant queues are the next step if strict queue-level isolation is required.
 
 ### Chaos testing
@@ -260,7 +258,6 @@ SELECT count(*) AS still_pending FROM deliveries WHERE status = 'pending';   -- 
 
 - DNS rebinding: the SSRF guard resolves the hostname before sending, leaving a small TOCTOU window. Fix: pin the resolved IP in the undici connector.
 - Single shared queue (see isolation note above).
-- No per-tenant ingress rate limiting.
 - Single active signing secret per endpoint; dual-secret rotation (`v1=<sig1>,v1=<sig2>`) is not implemented.
 - Transactional outbox as a replacement for the sweeper.
 
@@ -271,6 +268,9 @@ SELECT count(*) AS still_pending FROM deliveries WHERE status = 'pending';   -- 
 ```bash
 npm run typecheck
 npm test
+npm run test:unit 
+npm run test:integration
+npm run test:all
 ```
 
 | File | Covers |
