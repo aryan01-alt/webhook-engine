@@ -14,6 +14,7 @@ A fault-tolerant, **at-least-once** webhook delivery engine. Clients send events
 - Exponential backoff with jitter, `Retry-After` support, retryable vs. permanent failure classification
 - Dead-letter queue, single retry and bulk replay APIs
 - Per-endpoint concurrency limit (Redis Lua semaphore) and per-endpoint circuit breaker
+- Per-API-key ingress rate limiting (Redis-backed, `429` + `Retry-After`, fails open if Redis is down)
 - SSRF guard, AES-256-GCM encrypted signing secrets, disabled redirects, request timeouts
 - Crash-safe: Postgres is the source of truth and a sweeper heals lost queue jobs
 - Prometheus metrics, health/readiness probes, graceful shutdown
@@ -42,11 +43,12 @@ Each worker also takes a per-endpoint concurrency slot (a Redis Lua semaphore) b
 ### Request and delivery lifecycle
 
 1. **Ingestion (`POST /v1/events`).** The client sends `Authorization: Bearer <api_key>`, an `Idempotency-Key`, and `{ type, payload }`. The API hashes the key (SHA-256) to find the tenant, then runs one Postgres transaction:
+   - Requests over `RATE_LIMIT_PER_SEC` for that API key are rejected with `429` and `Retry-After` before any database work happens.
    - Insert into `events` with `ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`.
    - On a duplicate key, return `200` with `duplicate: true, deliveries: 0` and do **not** fan out again.
    - On a new event, insert one `deliveries` row (`pending`) for every active endpoint subscribed to the type (or `*`).
 2. **Post-commit enqueue.** After commit, the API enqueues each `deliveryId` into BullMQ with `jobId = deliveryId`. If Redis is down at that moment, the commit still stands and the worker **sweeper** re-enqueues stale `pending` deliveries later. The `jobId` makes duplicate enqueues collapse into one job.
-3. **Concurrency gate and delivery.** A worker picks up a job and acquires a slot with an atomic Lua script on `ep:inflight:<endpoint_id>` (cap `MAX_ENDPOINT_CONCURRENCY`, default 5, with a safety TTL). If the endpoint is at its cap, the worker calls `job.moveToDelayed(...)` and throws `DelayedError`, which frees the worker slot immediately instead of sleeping. With a slot held, the worker decrypts the endpoint secret, runs the SSRF check, signs `<timestamp>.<raw body>`, POSTs, and records a row in `delivery_attempts`. A `finally` block releases the slot.
+3. **Concurrency gate and delivery.** A worker picks up a job. If the endpoint has been disabled since the job was queued (circuit breaker tripped, or endpoint deleted), nothing is sent: the delivery goes straight to `dead` with `last_error = 'endpoint disabled'`, burns no attempt, and can be replayed after the endpoint is re-enabled. Otherwise the worker acquires a slot with an atomic Lua script on `ep:inflight:<endpoint_id>` (cap `MAX_ENDPOINT_CONCURRENCY`, default 5, with a safety TTL). If the endpoint is at its cap, the worker calls `job.moveToDelayed(...)` and throws `DelayedError`, which frees the worker slot immediately instead of sleeping. With a slot held, the worker decrypts the endpoint secret, runs the SSRF check, signs `<timestamp>.<raw body>`, POSTs, and records a row in `delivery_attempts`. A `finally` block releases the slot.
 4. **Outcomes.**
    - **2xx:** mark `delivered`, set `delivered_at`, reset `consecutive_failures`.
    - **Retryable failure** (5xx, 408, 429, network error): increment `consecutive_failures` (the endpoint auto-disables at `BREAKER_THRESHOLD`) and let BullMQ retry with jittered exponential backoff, honoring `Retry-After`.
@@ -151,7 +153,7 @@ npm run dev:mock                # terminal 3
 - Set a real `SECRET_ENC_KEY` and keep it out of version control.
 - Keep `ALLOW_PRIVATE_TARGETS=false` (the app refuses to start in production otherwise).
 - Run Postgres and Redis with persistence and backups; Redis loss is recoverable via the sweeper, Postgres loss is not.
-- Put the API behind TLS and note that per-API-key ingress rate limiting (RATE_LIMIT_PER_SEC) is enabled on /v1 and to tune the threshold for your traffic.
+- Put the API behind TLS, and tune `RATE_LIMIT_PER_SEC` (per API key, default 1000) to your expected traffic.
 
 ---
 
@@ -184,7 +186,7 @@ Minimal receiver in Node.js (verify against the **raw** body, not re-serialized 
 
 ```ts
 import crypto from "node:crypto";
-
+ 
 export function verify(secret: string, header: string, rawBody: string, toleranceSec = 300): boolean {
   const parts = Object.fromEntries(header.split(",").map((p) => p.split("=") as [string, string]));
   const t = Number(parts.t);
@@ -251,13 +253,14 @@ SELECT count(*) AS still_pending FROM deliveries WHERE status = 'pending';   -- 
 - **Post-commit enqueue plus sweeper (instead of a transactional outbox).** Postgres is the source of truth; Redis is treated as disposable. Committing first, then enqueuing, keeps ingestion simple, and the sweeper plus `jobId = deliveryId` heals any gap. The cost is up to `SWEEP_INTERVAL_MS` of delay after a Redis outage. A transactional outbox with a polling relay is the upgrade path if that delay or sweeper polling becomes unacceptable.
 - **Retry classification.** Network errors, 5xx, 408 and 429 are retried with jittered exponential backoff (honoring `Retry-After`); other 4xx go straight to the DLQ so retries are not wasted on permanent errors.
 - **Delay, don't sleep.** When an endpoint is at its concurrency cap, the job is rescheduled with `moveToDelayed` so the worker slot stays available for other endpoints.
-- **Circuit breaker.** Endpoints that fail `BREAKER_THRESHOLD` times in a row are disabled and must be re-enabled explicitly, which protects workers and the customer's server from endless retries.
-- **Security.** Secrets are encrypted at rest (AES-256-GCM), signatures use a timestamp against replay, outbound URLs are checked against private/loopback/link-local ranges at registration and before every send, redirects are disabled, and all outbound calls have timeouts.
+- **Circuit breaker.** Endpoints that fail `BREAKER_THRESHOLD` times in a row are disabled and must be re-enabled explicitly, which protects workers and the customer's server from endless retries. Jobs already queued for a disabled endpoint are not sent; they end as `dead` and are replayed with `POST /v1/endpoints/:id/enable` followed by the retry or replay API.
+- **Security.** Secrets are encrypted at rest (AES-256-GCM), signatures use a timestamp against replay, outbound URLs are checked against private/loopback/link-local ranges at registration and before every send, redirects are disabled, and all outbound calls have timeouts. Ingestion is rate limited per API key, and `SECRET_ENC_KEY` is validated at startup (exactly 64 hex characters) so a malformed key fails fast instead of crashing on the first encryption.
 
 ### Known limitations and roadmap
 
 - DNS rebinding: the SSRF guard resolves the hostname before sending, leaving a small TOCTOU window. Fix: pin the resolved IP in the undici connector.
 - Single shared queue (see isolation note above).
+- Rate limiting is one fixed per-key limit (`RATE_LIMIT_PER_SEC`); there are no per-tenant quotas, plans or burst tiers.
 - Single active signing secret per endpoint; dual-secret rotation (`v1=<sig1>,v1=<sig2>`) is not implemented.
 - Transactional outbox as a replacement for the sweeper.
 
@@ -267,18 +270,18 @@ SELECT count(*) AS still_pending FROM deliveries WHERE status = 'pending';   -- 
 
 ```bash
 npm run typecheck
-npm test
-npm run test:unit 
-npm run test:integration
-npm run test:all
+npm test                    # alias for test:unit (fast, needs no services)
+npm run test:unit           # backoff, signing, SSRF
+npm run test:integration    # builds, then runs end-to-end tests (needs Postgres + Redis)
+npm run test:all            # both
 ```
 
 | File | Covers |
 | --- | --- |
 | `tests/backoff.test.ts` | Exponential growth, jitter bounds, cap, status classification, `Retry-After` parsing |
 | `tests/signing.test.ts` | Valid signature, tampered body, wrong secret, replay window, malformed header |
-| `tests/ssrf.test.ts` | Private/loopback/link-local/IPv4-mapped IPv6 blocking, scheme rules |
-| `tests/integration.test.ts` | Against live Postgres and Redis: idempotency and signature verification, retry exhaustion to `dead` and the DLQ, per-endpoint concurrency enforcement |
+| `tests/ssrf.test.ts` | Private/loopback/link-local/IPv4-mapped IPv6 blocking, scheme rules (forces the guard on, so a local `ALLOW_PRIVATE_TARGETS=true` cannot break it) |
+| `tests/integration.test.ts` | Against live Postgres and Redis, with a real API, worker and receiver: idempotency and signature verification; retry exhaustion to `dead` and the DLQ; per-endpoint concurrency cap; per-API-key rate limiting (`429` + `Retry-After`, rejected requests never reach Postgres, other keys unaffected); disabled endpoints are never sent to, go `dead`, and replay after re-enable |
 
 The integration tests need Postgres and Redis reachable via `DATABASE_URL` and `REDIS_URL`, and stop any Compose `worker` containers so they do not steal test jobs.
 
