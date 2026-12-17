@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import rateLimit from "@fastify/rate-limit";
 import { Redis } from "ioredis";
@@ -32,6 +35,19 @@ app.get("/ready", async (_req, reply) => {
   }
 });
 app.get("/metrics", async (_req, reply) => reply.type(registry.contentType).send(await registry.metrics()));
+const inspectorPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../public/inspector.html");
+let inspectorHtml: string | null = null;
+try { inspectorHtml = fs.readFileSync(inspectorPath, "utf8"); } catch { app.log.warn({ inspectorPath }, "inspector.html not found; /inspector disabled"); }
+app.get("/inspector", async (_req, reply) => {
+  if (!inspectorHtml) return reply.code(404).send({ error: "inspector_not_installed" });
+  return reply
+    .header("content-security-policy",
+      "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+    .header("x-content-type-options", "nosniff")
+    .header("cache-control", "no-store")
+    .type("text/html; charset=utf-8")
+    .send(inspectorHtml);
+});
 async function auth(req: FastifyRequest, reply: FastifyReply) {
   const m = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
   const row = m && (await pool.query("SELECT id FROM tenants WHERE api_key_hash=$1", [sha256(m[1]!)])).rows[0];
@@ -120,7 +136,7 @@ app.register(async (v1) => {
       limit: z.coerce.number().int().min(1).max(200).default(50),
     }).parse(req.query);
     return (await pool.query(
-      `SELECT d.id, d.event_id, d.endpoint_id, d.status, d.attempt_count, d.last_error, d.created_at, d.delivered_at
+      `SELECT d.id, d.event_id, e.type AS event_type, d.endpoint_id, d.status, d.attempt_count, d.last_error, d.created_at, d.delivered_at
        FROM deliveries d JOIN events e ON e.id = d.event_id
        WHERE e.tenant_id=$1 AND ($2::text IS NULL OR d.status=$2) AND ($3::uuid IS NULL OR d.endpoint_id=$3)
        ORDER BY d.created_at DESC LIMIT $4`,

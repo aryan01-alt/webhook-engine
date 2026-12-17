@@ -18,6 +18,7 @@ A fault-tolerant, **at-least-once** webhook delivery engine. Clients send events
 - SSRF guard, AES-256-GCM encrypted signing secrets, disabled redirects, request timeouts
 - Crash-safe: Postgres is the source of truth and a sweeper heals lost queue jobs
 - Prometheus metrics, health/readiness probes, graceful shutdown
+- Live demo stack: provisioned Grafana dashboard plus a built-in delivery inspector UI (`/inspector`)
 - Chaos-tested (worker kills, Redis flush, receiver outages) with zero lost events
 
 ---
@@ -82,6 +83,8 @@ The diagram above shows runtime data flow. This table shows how the source files
 | `src/backoff.ts` | Jittered exponential backoff, `Retry-After` parsing, retryable-status classification | none (pure) |
 | `src/metrics.ts` | Prometheus registry, counters, histogram, queue and DLQ gauges | `queue` |
 | `src/migrate.ts` | Applies `migrations/*.sql` once each, in order | `db` |
+| `public/inspector.html` | Single-file inspector UI served at `/inspector` (delivery list, attempt timeline, retry/replay, test-event sender) | none (talks to `/v1`) |
+| `src/seed-demo.ts`, `src/demo-traffic.ts` | Demo tenant with healthy, always-500 and always-410 endpoints, and a steady traffic generator | `db`, `crypto` |
 | `src/config.ts` | Environment configuration and production safety checks | none |
 
 `signing.ts` and `backoff.ts` have no dependencies on purpose, so they are trivial to unit test.
@@ -131,6 +134,57 @@ npm run dev:mock                # terminal 3
 
 ---
 
+## Observability and inspector demo
+
+One command starts the whole system plus Prometheus, Grafana and the inspector, so a visitor can see **per-delivery state** (inspector) next to **aggregate metrics** (Grafana).
+
+```bash
+# 1. Start everything. Demo-friendly retries: 4 attempts, 2 s base backoff, a flaky healthy endpoint.
+MAX_ATTEMPTS=4 BACKOFF_BASE_MS=2000 FAIL_RATE=0.2 docker compose --profile obs up --build -d
+
+# 2. Create a demo tenant with three endpoints (prints the API key)
+docker compose run --rm api node dist/seed-demo.js http://mock-receiver:4000
+
+# 3. Generate steady traffic for 5 minutes (about 5 events/s)
+docker compose run --rm -e API_KEY=<api_key> -e BASE_URL=http://api:3000 -e RATE=5 -e DURATION=300 api node dist/demo-traffic.js
+```
+
+| URL | What it is |
+| --- | --- |
+| <http://localhost:3000>/inspector | Delivery inspector. Paste the API key from step 2 |
+| <http://localhost:3001> | Grafana, opens the **Webhook Delivery Engine** dashboard (anonymous viewer) |
+| <http://localhost:9090> | Prometheus |
+
+The demo tenant has three endpoints, all served by the mock receiver, so every state shows up:
+
+| Endpoint | Subscribes to | Behaviour | What you see |
+| --- | --- | --- | --- |
+| `/hook` | all events | healthy (flaky if `FAIL_RATE` > 0) | `delivered`, with some retries |
+| `/fail` | `demo.fail` | always HTTP 500 | attempts with growing delays, then `dead` + DLQ |
+| `/gone` | `demo.gone` | always HTTP 410 | permanent failure: `dead` after the first attempt |
+
+An event of type `demo.fail` fans out to **two** deliveries (`/hook` succeeds, `/fail` dies), which makes fan-out and per-endpoint isolation visible.
+
+**Inspector.** Delivery list with status filters and 3 s auto-refresh; click a row for its attempt timeline (HTTP status, latency, error, response snippet); retry one dead delivery or replay all dead deliveries for its endpoint; send test events with fresh idempotency keys. Everything from customer servers (response snippets, errors) is rendered as plain text, never HTML, and the page is served with a strict Content-Security-Policy.
+
+**Grafana dashboard** (provisioned from `ops/grafana/`, no manual setup):
+
+| Panel | Metric / query |
+| --- | --- |
+| Events ingested /s, new vs duplicate | `rate(events_ingested_total[1m])` by `duplicate` |
+| Delivery attempts by outcome /s | `rate(deliveries_total[1m])` by `outcome` |
+| Attempt success rate | delivered / all HTTP attempts, 5 m |
+| Delivery latency p50 / p95 / p99 | `histogram_quantile` over `delivery_latency_seconds_bucket` |
+| Queue depth by state | `max by (state) (queue_jobs)` |
+| Dead-letter queue size | `max(dlq_size)` |
+| Workers up, CPU, memory | `up{job="worker"}`, `process_cpu_seconds_total`, `process_resident_memory_bytes` |
+
+`queue_jobs` and `dlq_size` are Redis-wide gauges that the API and every worker all expose, so the dashboard uses `max`, not `sum`, to avoid multiplying them by the process count.
+
+> **Demo only.** Anonymous Grafana access, the default admin password, and unauthenticated `/metrics` and `/inspector` are for local demos. Behind a real deployment, put them behind your proxy's auth (set `GRAFANA_ADMIN_PASSWORD`, disable anonymous access).
+
+---
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -171,6 +225,7 @@ npm run dev:mock                # terminal 3
 | `POST` | `/v1/deliveries/:id/retry` | Requeue one `dead` delivery |
 | `POST` | `/v1/deliveries/replay` | Bulk replay `dead` deliveries for `{ endpoint_id, from? }` |
 | `GET` | `/health`, `/ready`, `/metrics` | Liveness, Postgres + Redis readiness, Prometheus metrics |
+| `GET` | `/inspector` | Inspector UI (static page; the user pastes their API key, which it sends only to `/v1`) |
 
 ---
 
@@ -186,7 +241,7 @@ Minimal receiver in Node.js (verify against the **raw** body, not re-serialized 
 
 ```ts
 import crypto from "node:crypto";
- 
+
 export function verify(secret: string, header: string, rawBody: string, toleranceSec = 300): boolean {
   const parts = Object.fromEntries(header.split(",").map((p) => p.split("=") as [string, string]));
   const t = Number(parts.t);
@@ -302,7 +357,7 @@ docker run --rm -i --add-host=host.docker.internal:host-gateway `
 
 **CI** (`.github/workflows/ci.yml`) runs typecheck, migrations, tests against `postgres:16` and `redis:7` service containers, and `docker compose build` on every push and pull request.
 
-**Observability.** The API exposes `/metrics` on port 3000. Workers expose `/metrics` on port 9100 inside the Compose network (replicas cannot share a host port; Prometheus discovers them via DNS). Key series: `events_ingested_total`, `deliveries_total{outcome}`, `delivery_latency_seconds`, `queue_jobs{state}`, `dlq_size`. Start the optional stack with `docker compose --profile obs up -d`.
+**Observability.** See [Observability and inspector demo](#observability-and-inspector-demo) for the full stack. The API exposes `/metrics` on port 3000. Workers expose `/metrics` on port 9100 inside the Compose network (replicas cannot share a host port; Prometheus discovers them via DNS). Key series: `events_ingested_total`, `deliveries_total{outcome}`, `delivery_latency_seconds`, `queue_jobs{state}`, `dlq_size`. Start the optional stack with `docker compose --profile obs up -d`.
 
 ---
 

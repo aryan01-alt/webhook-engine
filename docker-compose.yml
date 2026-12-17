@@ -5,6 +5,8 @@ x-app: &app
     REDIS_URL: redis://redis:6379
     SECRET_ENC_KEY: ${SECRET_ENC_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
     ALLOW_PRIVATE_TARGETS: "true" # demo only: lets workers reach mock-receiver on the docker network
+    MAX_ATTEMPTS: "${MAX_ATTEMPTS:-8}"           # demo: MAX_ATTEMPTS=4 BACKOFF_BASE_MS=2000 docker compose --profile obs up -d
+    BACKOFF_BASE_MS: "${BACKOFF_BASE_MS:-5000}"
   depends_on:
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -49,9 +51,10 @@ services:
       REDIS_URL: redis://redis:6379
       SECRET_ENC_KEY: ${SECRET_ENC_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
       ALLOW_PRIVATE_TARGETS: "true"
-      FAIL_RATE: "0"
+      FAIL_RATE: "${FAIL_RATE:-0}"   # demo: FAIL_RATE=0.3 for a flaky /hook endpoint
       LATENCY_MS: "50"
     ports: ["4000:4000"]
+  # ---- Observability + inspector demo: docker compose --profile obs up -d ----
   prometheus:
     image: prom/prometheus:latest
     profiles: [obs]
@@ -60,6 +63,16 @@ services:
   grafana:
     image: grafana/grafana:latest
     profiles: [obs]
+    depends_on: [prometheus]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"        # demo only: visitors see dashboards without logging in (Viewer role)
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-admin}"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/webhook-engine.json
+      GF_USERS_DEFAULT_THEME: dark
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports: ["3001:3000"]
 volumes:
   pgdata:

@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webhook Inspector</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #171d25; --panel2: #1e2631; --line: #2a3441; --text: #e6edf3; --muted: #8b98a8;
+    --accent: #4c8dff; --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f6f8fa; --panel: #ffffff; --panel2: #f0f3f6; --line: #d0d7de; --text: #1f2328; --muted: #57606a;
+            --accent: #0969da; --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+           padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0; }
+  header nav a { color: var(--accent); text-decoration: none; margin-left: 14px; }
+  header nav a:hover { text-decoration: underline; }
+  main { padding: 16px 20px; max-width: 1400px; margin: 0 auto; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input, select, button, textarea { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line);
+           border-radius: 6px; padding: 6px 10px; }
+  input[type=password], input[type=text] { min-width: 280px; }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .muted { color: var(--muted); }
+  .msg { margin-top: 8px; min-height: 18px; }
+  .msg.err { color: var(--bad); }
+  .grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; }
+  @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  .tablewrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--panel2); }
+  tbody tr.sel { background: var(--panel2); outline: 1px solid var(--accent); }
+  td.err { color: var(--muted); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; }
+  .badge.pending { color: var(--warn); } .badge.delivered { color: var(--ok); } .badge.dead { color: var(--bad); }
+  .counts span { margin-right: 14px; }
+  .attempt { border: 1px solid var(--line); border-left-width: 4px; border-radius: 6px; padding: 8px 10px; margin: 8px 0; background: var(--panel2); }
+  .attempt.ok { border-left-color: var(--ok); } .attempt.fail { border-left-color: var(--bad); }
+  .attempt pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0 0 8px; }
+  dt { color: var(--muted); } dd { margin: 0; word-break: break-all; }
+  textarea { width: 100%; min-height: 64px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Webhook Delivery Inspector</h1>
+  <nav id="links"></nav>
+</header>
+
+<main>
+  <section class="card" id="auth">
+    <div class="row">
+      <label for="key">API key</label>
+      <input id="key" type="password" placeholder="sk_..." autocomplete="off" spellcheck="false">
+      <button id="connect" class="primary">Connect</button>
+      <span class="muted">Kept in this tab's session storage only. Never sent anywhere except this API.</span>
+    </div>
+    <div id="authmsg" class="msg" role="status"></div>
+  </section>
+
+  <div id="app" hidden>
+    <section class="card">
+      <div class="row" style="justify-content: space-between">
+        <div class="row" id="tabs"></div>
+        <div class="row">
+          <label class="muted"><input type="checkbox" id="auto" checked> auto-refresh (3s)</label>
+          <button id="refresh">Refresh</button>
+        </div>
+      </div>
+      <div class="counts muted" id="counts" style="margin-top:8px"></div>
+    </section>
+
+    <div class="grid">
+      <section class="card">
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Delivery</th><th>Event</th><th>Endpoint</th><th>Status</th><th>Attempts</th><th>Last error</th><th>Created</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div id="empty" class="muted" style="padding:10px" hidden>No deliveries yet. Send an event below.</div>
+      </section>
+
+      <aside class="card" id="detail">
+        <div class="muted">Select a delivery to see its attempt history.</div>
+      </aside>
+    </div>
+
+    <section class="card">
+      <h2 style="font-size:14px;margin:0 0 8px">Send test events</h2>
+      <div class="row">
+        <select id="etype">
+          <option value="order.created">order.created (healthy endpoint)</option>
+          <option value="demo.fail">demo.fail (also hits an always-500 endpoint)</option>
+          <option value="demo.gone">demo.gone (also hits an always-410 endpoint)</option>
+        </select>
+        <select id="ecount">
+          <option value="1">1 event</option><option value="10">10 events</option><option value="50">50 events</option>
+        </select>
+        <button id="send" class="primary">Send</button>
+        <span id="sendmsg" class="muted"></span>
+      </div>
+      <p class="muted" style="margin:8px 0 0">Types <code>demo.fail</code> and <code>demo.gone</code> only fan out to those endpoints if you ran <code>seed-demo</code>. Each event gets a fresh <code>Idempotency-Key</code>.</p>
+    </section>
+  </div>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var STATUSES = ["all", "pending", "delivered", "dead"];
+  var state = { key: "", filter: "all", rows: [], selected: null, timer: null, busy: false };
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---- safe DOM helpers: all data goes through textContent, never innerHTML ----
+  function el(tag, props, kids) {
+    var n = document.createElement(tag);
+    if (props) Object.keys(props).forEach(function (k) {
+      if (k === "text") n.textContent = props[k];
+      else if (k === "class") n.className = props[k];
+      else if (k === "title") n.title = props[k];
+      else if (k === "onclick") n.addEventListener("click", props[k]);
+      else n.setAttribute(k, props[k]);
+    });
+    (kids || []).forEach(function (c) { if (c) n.appendChild(c); });
+    return n;
+  }
+  function short(id) { return id ? String(id).slice(0, 8) : "—"; }
+  function ago(iso) {
+    if (!iso) return "—";
+    var s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+    if (s < 60) return s + "s ago";
+    if (s < 3600) return Math.round(s / 60) + "m ago";
+    return Math.round(s / 3600) + "h ago";
+  }
+  function badge(status) { return el("span", { class: "badge " + status, text: status }); }
+
+  // ---- API ----
+  function api(path, opts) {
+    opts = opts || {};
+    opts.headers = Object.assign({ Authorization: "Bearer " + state.key }, opts.headers || {});
+    return fetch(path, opts).then(function (res) {
+      if (res.status === 401) { disconnect("Invalid API key."); throw new Error("unauthorized"); }
+      return res;
+    });
+  }
+
+  // ---- connect / disconnect ----
+  function disconnect(msg) {
+    clearInterval(state.timer); state.timer = null;
+    state.key = ""; sessionStorage.removeItem("wh_key");
+    $("app").hidden = true; $("auth").hidden = false;
+    setMsg("authmsg", msg || "", !!msg);
+  }
+  function setMsg(id, text, isErr) { var n = $(id); n.textContent = text; n.className = "msg" + (isErr ? " err" : ""); }
+
+  function connect() {
+    var key = $("key").value.trim();
+    if (!key) return setMsg("authmsg", "Enter an API key.", true);
+    state.key = key;
+    api("/v1/deliveries?limit=1").then(function (res) {
+      if (!res.ok) return setMsg("authmsg", "Could not connect (HTTP " + res.status + ").", true);
+      sessionStorage.setItem("wh_key", key);
+      $("key").value = ""; $("auth").hidden = true; $("app").hidden = false;
+      load(); startTimer();
+    }).catch(function (e) { if (e.message !== "unauthorized") setMsg("authmsg", "Network error: " + e.message, true); });
+  }
+  function startTimer() {
+    clearInterval(state.timer);
+    state.timer = setInterval(function () { if ($("auto").checked) load(); }, 3000);
+  }
+
+  // ---- list ----
+  function load() {
+    if (state.busy || !state.key) return;
+    state.busy = true;
+    api("/v1/deliveries?limit=200").then(function (r) { return r.json(); }).then(function (rows) {
+      state.rows = rows; renderCounts(); renderRows();
+      if (state.selected) showDetail(state.selected, true);
+    }).catch(function () {}).then(function () { state.busy = false; });
+  }
+  function renderCounts() {
+    var c = { pending: 0, delivered: 0, dead: 0 };
+    state.rows.forEach(function (r) { c[r.status] = (c[r.status] || 0) + 1; });
+    var box = $("counts"); box.textContent = "";
+    ["pending", "delivered", "dead"].forEach(function (k) { box.appendChild(el("span", { text: k + ": " + c[k] })); });
+    box.appendChild(el("span", { text: "(latest " + state.rows.length + ")" }));
+    var tabs = $("tabs"); tabs.textContent = "";
+    STATUSES.forEach(function (s) {
+      tabs.appendChild(el("button", { class: "tab" + (state.filter === s ? " active" : ""), text: s,
+        onclick: function () { state.filter = s; renderCounts(); renderRows(); } }));
+    });
+  }
+  function renderRows() {
+    var rows = state.rows.filter(function (r) { return state.filter === "all" || r.status === state.filter; });
+    var tbody = $("rows"); tbody.textContent = "";
+    $("empty").hidden = rows.length > 0;
+    rows.forEach(function (r) {
+      var tr = el("tr", { class: state.selected === r.id ? "sel" : "", onclick: function () { showDetail(r.id); } }, [
+        el("td", {}, [el("code", { text: short(r.id), title: r.id })]),
+        el("td", {}, [el("code", { text: short(r.event_id), title: r.event_id }), el("span", { class: "muted", text: r.event_type ? "  " + r.event_type : "" })]),
+        el("td", {}, [el("code", { text: short(r.endpoint_id), title: r.endpoint_id })]),
+        el("td", {}, [badge(r.status)]),
+        el("td", { text: String(r.attempt_count) }),
+        el("td", { class: "err", text: r.last_error || "", title: r.last_error || "" }),
+        el("td", { class: "muted", text: ago(r.created_at) })
+      ]);
+      tbody.appendChild(tr);
+    });
+  }
+
+  // ---- detail / attempts ----
+  function showDetail(id, quiet) {
+    state.selected = id;
+    if (!quiet) renderRows();
+    var row = state.rows.filter(function (r) { return r.id === id; })[0];
+    api("/v1/deliveries/" + id + "/attempts").then(function (res) {
+      if (res.status === 404) return [];   // no attempts recorded (yet)
+      return res.json();
+    }).then(function (attempts) {
+      var box = $("detail"); box.textContent = "";
+      if (!row) { box.appendChild(el("div", { class: "muted", text: "Delivery is outside the latest 200." })); return; }
+      box.appendChild(el("h2", { style: "font-size:14px;margin:0 0 8px", text: "Delivery " + short(row.id) }));
+      var dl = el("dl", {});
+      [["Status", badge(row.status)], ["Event type", document.createTextNode(row.event_type || "—")],
+       ["Delivery id", el("code", { text: row.id })], ["Event id", el("code", { text: row.event_id })],
+       ["Endpoint id", el("code", { text: row.endpoint_id })], ["Attempts", document.createTextNode(String(row.attempt_count))],
+       ["Last error", document.createTextNode(row.last_error || "—")]
+      ].forEach(function (p) { dl.appendChild(el("dt", { text: p[0] })); dl.appendChild(el("dd", {}, [p[1]])); });
+      box.appendChild(dl);
+
+      var actions = el("div", { class: "row" });
+      if (row.status === "dead") {
+        actions.appendChild(el("button", { text: "Retry this delivery", onclick: function () { post("/v1/deliveries/" + row.id + "/retry", null, "Requeued."); } }));
+        actions.appendChild(el("button", { text: "Replay all dead for this endpoint", onclick: function () {
+          post("/v1/deliveries/replay", { endpoint_id: row.endpoint_id }, "Replay queued."); } }));
+      }
+      box.appendChild(actions);
+      box.appendChild(el("div", { id: "actmsg", class: "msg muted" }));
+
+      box.appendChild(el("h3", { style: "font-size:13px;margin:12px 0 0", text: "Attempts (" + attempts.length + ")" }));
+      if (!attempts.length) box.appendChild(el("div", { class: "muted", text: "No attempts recorded (still queued, or skipped, e.g. endpoint disabled)." }));
+      attempts.forEach(function (a) {
+        var ok = a.status_code >= 200 && a.status_code < 300;
+        var head = "#" + a.attempt_no + "  " + (a.status_code != null ? "HTTP " + a.status_code : "no response") +
+                   (a.latency_ms != null ? "  ·  " + a.latency_ms + " ms" : "") + "  ·  " + ago(a.created_at);
+        var card = el("div", { class: "attempt " + (ok ? "ok" : "fail") }, [el("div", { class: "mono", text: head })]);
+        if (a.error) card.appendChild(el("div", { class: "muted", text: "error: " + a.error }));
+        if (a.response_snippet) card.appendChild(el("pre", { class: "mono", text: a.response_snippet }));
+        box.appendChild(card);
+      });
+    }).catch(function () {});
+  }
+  function post(path, body, okMsg) {
+    var opts = { method: "POST", headers: {} };
+    if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+    api(path, opts).then(function (res) {
+      var m = $("actmsg"); if (m) { m.textContent = res.ok ? okMsg : "Failed (HTTP " + res.status + ")."; m.className = "msg" + (res.ok ? "" : " err"); }
+      load();
+    }).catch(function () {});
+  }
+
+  // ---- send test events ----
+  function send() {
+    var type = $("etype").value, n = Number($("ecount").value), run = Date.now(), btn = $("send");
+    btn.disabled = true; $("sendmsg").textContent = "sending…";
+    var reqs = [];
+    for (var i = 0; i < n; i++) {
+      reqs.push(api("/v1/events", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": "inspector-" + run + "-" + i },
+        body: JSON.stringify({ type: type, payload: { demo: true, n: i, sentAt: new Date().toISOString() } }) })
+        .then(function (r) { return r.status; }).catch(function () { return 0; }));
+    }
+    Promise.all(reqs).then(function (codes) {
+      var by = {}; codes.forEach(function (c) { by[c] = (by[c] || 0) + 1; });
+      $("sendmsg").textContent = Object.keys(by).map(function (c) { return by[c] + " × " + (c === "0" ? "error" : c); }).join(", ");
+      btn.disabled = false; load();
+    });
+  }
+
+  // ---- init ----
+  (function init() {
+    var host = location.hostname;
+    var nav = $("links");
+    [["Grafana", location.protocol + "//" + host + ":3001/"], ["Prometheus", location.protocol + "//" + host + ":9090/"],
+     ["Raw metrics", "/metrics"]].forEach(function (l) { nav.appendChild(el("a", { href: l[1], target: "_blank", rel: "noopener", text: l[0] })); });
+    $("connect").addEventListener("click", connect);
+    $("key").addEventListener("keydown", function (e) { if (e.key === "Enter") connect(); });
+    $("refresh").addEventListener("click", load);
+    $("send").addEventListener("click", send);
+    var saved = sessionStorage.getItem("wh_key");
+    if (saved) { $("key").value = saved; connect(); }
+  })();
+})();
+</script>
+</body>
+</html>
